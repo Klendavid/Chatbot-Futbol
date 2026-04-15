@@ -1,0 +1,92 @@
+import os
+import fitz  # PyMuPDF
+from fastapi import FastAPI
+from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
+from groq import Groq
+from dotenv import load_dotenv
+
+# 1. Configuración inicial
+load_dotenv()
+api_key = os.getenv("GROQ_API_KEY")
+
+app = FastAPI()
+
+# Configuración de CORS corregida para producción
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 2. Función para leer PDFs
+def extraer_texto_pdfs():
+    texto_total = ""
+    carpeta_data = "./data"
+    
+    if not os.path.exists(carpeta_data):
+        print(f"⚠️ Error: La carpeta {carpeta_data} no existe.")
+        return ""
+
+    archivos = [f for f in os.listdir(carpeta_data) if f.endswith(".pdf")]
+    for archivo in archivos:
+        ruta = os.path.join(carpeta_data, archivo)
+        try:
+            with fitz.open(ruta) as doc:
+                for pagina in doc:
+                    texto_total += pagina.get_text()
+            print(f"✅ Cargado: {archivo}")
+        except Exception as e:
+            print(f"❌ Error leyendo {archivo}: {e}")
+                
+    return texto_total
+
+# Cargamos el conocimiento al iniciar
+CONOCIMIENTO_POSTRES = extraer_texto_pdfs()
+
+class ChatRequest(BaseModel):
+    message: str
+
+# 3. Endpoint principal del Chat
+@app.post("/chat")
+async def chat(request: ChatRequest):
+
+    contexto_limitado = CONOCIMIENTO_POSTRES[:12000] 
+
+    prompt_sistema = f"""
+     Eres un experto en la historia del fútbol mundial y la evolución de la música (enfocado en himnos de estadios, rock y géneros urbanos).
+    
+    REGLA ESTRICTA: Tu respuesta debe basarse exclusivamente en la información proporcionada a continuación.
+    - Si la información NO está en el texto, responde: "Lo siento, esa información no se encuentra en mis manuales técnicos."
+    - No inventes estadísticas de partidos ni nombres de bandas.
+    - Si mencionan el término 'clásico' , usa la definición técnica de rivalidad deportiva histórica proporcionada en el texto.
+
+    INFORMACIÓN TÉCNICA:
+
+    {contexto_limitado}
+    """
+    
+    try:
+        completion = client.chat.completions.create(
+            model="llama-3.3-70b-versatile", 
+            messages=[
+                {"role": "system", "content": prompt_sistema},
+                {"role": "user", "content": request.message}
+            ],
+            temperature=0.1, 
+        )
+        return {"response": completion.choices[0].message.content}
+    
+    except Exception as e:
+        # Si el error es de Rate Limit (429), enviamos un mensaje claro
+        if "429" in str(e):
+            return {"response": "Error: Se ha alcanzado el límite de mensajes permitidos por la API. Por favor, espera unos minutos."}
+        return {"response": f"Hubo un error en la conexión con Groq: {str(e)}"}
+
+if __name__ == "__main__":
+    import uvicorn
+    # Ajuste dinámico de puerto para Render
+    port = int(os.environ.get("PORT", 10000))
+    uvicorn.run(app, host="0.0.0.0", port=port)
